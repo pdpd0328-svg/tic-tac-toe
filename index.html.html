@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>틱택토</title>
+<style>
+  * { box-sizing: border-box; }
+  .game {
+    width: min(100%, 340px);
+    color: var(--foreground, #202124);
+    line-height: 1.45;
+    padding: 6px 2px 10px;
+  }
+  .topline { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+  h1 { margin: 0; font-size: 1.4rem; letter-spacing: -.035em; }
+  .eyebrow { color: var(--muted-foreground, #667085); font-size: .78rem; }
+  .modebar { display: flex; gap: 8px; margin: 12px 0 10px; }
+  button { font: inherit; color: inherit; }
+  .mode {
+    min-height: 40px; padding: 7px 12px; border: 1px solid var(--border, #cbd5e1);
+    border-radius: 8px; background: transparent; cursor: pointer;
+  }
+  .mode[aria-pressed="true"] { border-color: var(--accent, #2b7a68); color: var(--accent, #2b7a68); font-weight: 650; }
+  .mode:focus-visible, .cell:focus-visible, .reset:focus-visible { outline: 3px solid var(--accent, #2b7a68); outline-offset: 3px; }
+  .statusrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; margin-bottom: 8px; }
+  .status { font-weight: 650; }
+  .scores { color: var(--muted-foreground, #667085); font-size: .88rem; white-space: nowrap; }
+  .scores strong { color: var(--foreground, #202124); font-weight: 650; }
+  .board { display: grid; width: min(100%, 300px); grid-template-columns: repeat(3, 1fr); gap: 8px; aspect-ratio: 1; }
+  .cell {
+    display: grid; place-items: center; min-width: 0; padding: 0;
+    border: 1px solid var(--border, #cbd5e1); border-radius: 12px; background: transparent;
+    font-size: clamp(2.6rem, 12vw, 4rem); font-weight: 750; line-height: 1;
+    cursor: pointer; transition: border-color .14s ease, transform .14s ease, background-color .14s ease;
+  }
+  .cell:not(:disabled):hover { border-color: var(--accent, #2b7a68); background: color-mix(in srgb, var(--accent, #2b7a68) 8%, transparent); transform: translateY(-1px); }
+  .cell:disabled { cursor: default; }
+  .cell.x { color: var(--accent, #2b7a68); }
+  .cell.o { color: var(--muted-foreground, #667085); }
+  .cell.winner { border-color: var(--accent, #2b7a68); background: color-mix(in srgb, var(--accent, #2b7a68) 14%, transparent); }
+  .bottom { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; }
+  .hint { color: var(--muted-foreground, #667085); font-size: .82rem; }
+  .reset { min-height: 42px; padding: 8px 14px; border: 1px solid var(--border, #cbd5e1); border-radius: 8px; background: transparent; cursor: pointer; font-weight: 600; }
+  .reset:hover { border-color: var(--accent, #2b7a68); }
+  @media (prefers-reduced-motion: reduce) { .cell { transition: none; } }
+</style>
+</head>
+<body>
+<main class="game" aria-label="틱택토 게임">
+  <div class="topline">
+    <h1>틱택토</h1>
+    <span class="eyebrow">3 × 3 · 먼저 세 칸을 잇기</span>
+  </div>
+  <div class="modebar" role="group" aria-label="게임 모드">
+    <button class="mode" id="cpuMode" aria-pressed="true">컴퓨터와 대결</button>
+    <button class="mode" id="duoMode" aria-pressed="false">2인 대결</button>
+  </div>
+  <div class="statusrow">
+    <div class="status" id="status" aria-live="polite">X의 차례</div>
+    <div class="scores" aria-label="점수">
+      <strong>X <span id="xScore">0</span></strong> · <strong>O <span id="oScore">0</span></strong> · 무 <strong id="drawScore">0</strong>
+    </div>
+  </div>
+  <div class="board" id="board" role="group" aria-label="틱택토 보드"></div>
+  <div class="bottom">
+    <span class="hint" id="hint">당신은 X로 시작해요.</span>
+    <button class="reset" id="reset">새 게임</button>
+  </div>
+</main>
+<script>
+(() => {
+  const wins = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+  let board = Array(9).fill("");
+  let turn = "X";
+  let mode = "cpu";
+  let finished = false;
+  let cpuTimer = null;
+  const score = { X: 0, O: 0, draw: 0 };
+  const boardEl = document.getElementById("board");
+  const statusEl = document.getElementById("status");
+  const hintEl = document.getElementById("hint");
+  const cells = [];
+
+  for (let i = 0; i < 9; i++) {
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "cell";
+    cell.setAttribute("aria-label", `1행 1열`);
+    cell.addEventListener("click", () => play(i));
+    boardEl.appendChild(cell);
+    cells.push(cell);
+  }
+
+  function winnerOf(state) {
+    for (const line of wins) {
+      if (state[line[0]] && state[line[0]] === state[line[1]] && state[line[1]] === state[line[2]]) {
+        return { player: state[line[0]], line };
+      }
+    }
+    return null;
+  }
+
+  function render() {
+    const result = winnerOf(board);
+    cells.forEach((cell, i) => {
+      const row = Math.floor(i / 3) + 1;
+      const col = (i % 3) + 1;
+      cell.textContent = board[i];
+      cell.className = "cell" + (board[i] ? ` ${board[i].toLowerCase()}` : "");
+      if (result && result.line.includes(i)) cell.classList.add("winner");
+      cell.setAttribute("aria-label", `${row}행 ${col}열${board[i] ? `, ${board[i]}` : ", 비어 있음"}`);
+      cell.disabled = finished || Boolean(board[i]) || (mode === "cpu" && turn === "O");
+    });
+    document.getElementById("xScore").textContent = score.X;
+    document.getElementById("oScore").textContent = score.O;
+    document.getElementById("drawScore").textContent = score.draw;
+    document.getElementById("cpuMode").setAttribute("aria-pressed", String(mode === "cpu"));
+    document.getElementById("duoMode").setAttribute("aria-pressed", String(mode === "duo"));
+    hintEl.textContent = mode === "cpu" ? "당신은 X로 시작해요." : "X부터 번갈아 두세요.";
+    if (!finished) statusEl.textContent = mode === "cpu" && turn === "O" ? "컴퓨터가 생각 중…" : `${turn}의 차례`;
+  }
+
+  function finish(result) {
+    finished = true;
+    if (result) {
+      score[result.player]++;
+      statusEl.textContent = `${result.player} 승리!`;
+    } else {
+      score.draw++;
+      statusEl.textContent = "무승부!";
+    }
+    render();
+  }
+
+  function play(index) {
+    if (finished || board[index] || (mode === "cpu" && turn === "O")) return;
+    board[index] = turn;
+    const result = winnerOf(board);
+    if (result) return finish(result);
+    if (board.every(Boolean)) return finish(null);
+    turn = turn === "X" ? "O" : "X";
+    render();
+    if (mode === "cpu" && turn === "O") {
+      cpuTimer = setTimeout(() => {
+        cpuTimer = null;
+        const move = bestMove();
+        if (move !== -1 && !finished) playCpu(move);
+      }, 220);
+    }
+  }
+
+  function playCpu(index) {
+    board[index] = "O";
+    const result = winnerOf(board);
+    if (result) return finish(result);
+    if (board.every(Boolean)) return finish(null);
+    turn = "X";
+    render();
+  }
+
+  function minimax(state, maximizing, depth) {
+    const result = winnerOf(state);
+    if (result) return result.player === "O" ? 10 - depth : depth - 10;
+    if (state.every(Boolean)) return 0;
+    if (maximizing) {
+      let best = -Infinity;
+      for (let i = 0; i < 9; i++) if (!state[i]) {
+        state[i] = "O";
+        best = Math.max(best, minimax(state, false, depth + 1));
+        state[i] = "";
+      }
+      return best;
+    }
+    let best = Infinity;
+    for (let i = 0; i < 9; i++) if (!state[i]) {
+      state[i] = "X";
+      best = Math.min(best, minimax(state, true, depth + 1));
+      state[i] = "";
+    }
+    return best;
+  }
+
+  function bestMove() {
+    let bestScore = -Infinity;
+    let move = -1;
+    for (let i = 0; i < 9; i++) if (!board[i]) {
+      board[i] = "O";
+      const value = minimax(board, false, 0);
+      board[i] = "";
+      if (value > bestScore) { bestScore = value; move = i; }
+    }
+    return move;
+  }
+
+  function newRound(resetScores = false) {
+    if (cpuTimer) clearTimeout(cpuTimer);
+    cpuTimer = null;
+    board = Array(9).fill("");
+    turn = "X";
+    finished = false;
+    if (resetScores) { score.X = 0; score.O = 0; score.draw = 0; }
+    render();
+  }
+
+  document.getElementById("reset").addEventListener("click", () => newRound(false));
+  document.getElementById("cpuMode").addEventListener("click", () => {
+    if (mode !== "cpu") { mode = "cpu"; newRound(true); }
+  });
+  document.getElementById("duoMode").addEventListener("click", () => {
+    if (mode !== "duo") { mode = "duo"; newRound(true); }
+  });
+  render();
+})();
+</script>
+</body>
+</html>
